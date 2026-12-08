@@ -1,0 +1,52 @@
+name: 의정부 감성지도 시간별 수집
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/civic-collect.yml'
+      - 'scripts/collect_civic.py'
+      - 'scripts/civic-feeds.json'
+      - 'data.json'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: civic-data
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open data branch
+        run: |
+          git fetch origin refs/heads/civic-data
+          git worktree add --detach "$RUNNER_TEMP/civic-data" FETCH_HEAD
+      - name: Collect public records
+        run: python3 scripts/collect_civic.py --output "$RUNNER_TEMP/civic-data"
+      - name: Publish snapshots
+        working-directory: ${{ runner.temp }}/civic-data
+        run: |
+          git add live.json history
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Update civic data"
+          git push origin HEAD:refs/heads/civic-data
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("live.json").read_text(encoding="utf-8"))
+          print("점검 시각", data["checkedAt"])
+          for name, source in data["statuses"].items():
+              print(name, source["state"], *(a["reason"] for a in source.get("attempts", [])))
+          if not any(s["state"] in {"checked", "below_threshold", "empty"} for s in data["statuses"].values()):
+              raise SystemExit("모든 수집 출처에서 정상 응답을 확보하지 못했습니다.")
+          PY

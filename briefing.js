@@ -337,29 +337,18 @@ async function updatePublicData() {
   if (checkingPublicData) return false;
   checkingPublicData = true;
   try {
-    for (const path of ['https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/api/live', 'live.json']) {
-      try {
-        const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-        if (!response.ok) continue;
-        const snapshot = await response.json();
-        if (!snapshot.checkedAt || !Array.isArray(snapshot.news)) continue;
-        if (lastDataCheck && snapshot.checkedAt < lastDataCheck) continue;
-        lastDataCheck = snapshot.checkedAt;
-        const citizen = (snapshot.citizenEvidence || []).map(item => ({
-          ...item, source: item.source || {
-            blog: '시민 블로그', cityVoice: '시청 자유게시판', councilVoice: '시의회 자유게시판',
-            cafe: '공개 카페', daangn: '당근 공개 커뮤니티',
-          }[item.feed] || '시민 공개기록',
-        }));
-        recent = mergeRecords([...data.records, ...snapshot.news, ...citizen]);
-        paragraphValue('brief-data-status', '마지막 점검 ' + korea.format(new Date(lastDataCheck)) + ' KST');
-        showPeriod();
-        renderViews();
-        return true;
-      } catch {
-        // Workers use the live API. Static hosting can provide the same published snapshot as JSON.
-      }
-    }
+    const response = await fetch('https://raw.githubusercontent.com/ujbai/ujb-moodmap/civic-data/live.json', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('Snapshot unavailable');
+    const snapshot = await response.json();
+    if (!snapshot.checkedAt || !Array.isArray(snapshot.news) ||
+        (lastDataCheck && snapshot.checkedAt < lastDataCheck)) throw new Error('Invalid snapshot');
+    lastDataCheck = snapshot.checkedAt;
+    recent = mergeRecords([...data.records, ...snapshot.news]);
+    paragraphValue('brief-data-status', '마지막 점검 ' + korea.format(new Date(lastDataCheck)) + ' KST');
+    showPeriod();
+    renderViews();
+    return true;
+  } catch {
     paragraphValue('brief-data-status', lastDataCheck
       ? '연결 지연 · 직전 점검 ' + korea.format(new Date(lastDataCheck)) + ' KST'
       : '공개 자료 첫 점검 대기 · 등록 근거 표시 중');

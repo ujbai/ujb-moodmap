@@ -692,17 +692,11 @@ function renderAlerts() {
 }
 
 async function getSnapshot() {
-  for (const url of ['https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/api/live', 'live.json']) {
-    try {
-      const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(12_000) });
-      if (!response.ok) continue;
-      const result = await response.json();
-      if (result.checkedAt && result.statuses && Array.isArray(result.news)) return result;
-    } catch {
-      // Sites serves the API. GitHub Pages serves the generated JSON.
-    }
-  }
-  throw new Error('No snapshot');
+  const response = await fetch('https://raw.githubusercontent.com/ujbai/ujb-moodmap/civic-data/live.json', { cache: 'no-store', signal: AbortSignal.timeout(12_000) });
+  if (!response.ok) throw new Error('Snapshot unavailable');
+  const result = await response.json();
+  if (!result.checkedAt || !result.statuses || !Array.isArray(result.news)) throw new Error('Invalid snapshot');
+  return result;
 }
 
 async function updateLive() {

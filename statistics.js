@@ -1,5 +1,6 @@
 'use strict';
 
+const dataRoot = 'https://raw.githubusercontent.com/ujbai/ujb-moodmap/civic-data/';
 const $ = id => document.getElementById(id);
 const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'short', timeStyle: 'short' });
 const labels = { positive: '긍정', negative: '부정', neutral: '중립' };
@@ -111,22 +112,13 @@ async function updateHealth() {
   checkingHealth = true;
   const status = $('health-status');
   try {
-    let snapshot;
-    for (const path of ['https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/api/live', 'live.json']) {
-      const result = await read(path).catch(() => null);
-      if (result?.checkedAt && result.statuses) {
-        snapshot = result;
-        break;
-      }
-    }
-    if (!snapshot) throw new Error('Source health unavailable');
+    const snapshot = await read(dataRoot + 'live.json');
+    if (!snapshot.checkedAt || !snapshot.statuses || !Array.isArray(snapshot.news)) throw new Error('Source health unavailable');
     if (snapshot.checkedAt !== lastHealth?.checkedAt) {
-      if (lastHealth) {
-        cache.delete(dateOnly(lastHealth));
-        cache.delete(dateOnly(snapshot));
-        const archive = await read('https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/history/index.json').catch(() => null);
-        if (archive) showArchive(archive);
-      }
+      if (lastHealth) cache.delete(dateOnly(lastHealth));
+      cache.delete(dateOnly(snapshot));
+      const archive = await read(dataRoot + 'history/index.json').catch(() => null);
+      if (archive) showArchive(archive);
       renderHealth(snapshot);
       chart.renderSocialSources(snapshot);
     }
@@ -151,7 +143,7 @@ async function updateHealth() {
 }
 
 async function getDay(date) {
-  if (!cache.has(date)) cache.set(date, read('https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/history/' + date + '.json').catch(error => {
+  if (!cache.has(date)) cache.set(date, read(dataRoot + 'history/' + date + '.json').catch(error => {
     cache.delete(date);
     throw error;
   }));
@@ -177,7 +169,7 @@ const sum = counts => Object.values(counts).reduce((a, b) => a + b, 0);
 
 function renderTrend() {
   if (citizen) {
-    $('trend-method').textContent = '게시일 기준으로 같은 글을 한 번만 셉니다. 채널·지역별 3건 미만 표본은 숨기며, 수집 공백은 0건과 구분합니다.';
+    $('trend-method').textContent = '게시일 기준으로 같은 글을 한 번만 셉니다. 게시일·채널·지역별 3건 이상 공개 집계만 표시하며, 수집 공백은 0건과 구분합니다.';
     renderCitizens();
     return;
   }
@@ -391,6 +383,50 @@ function renderRecords() {
   $('more-records').hidden = sorted.length <= limit;
 }
 
+function publishedVoice(frames, from, to, area) {
+  const days = {};
+  const observed = [];
+  for (const frame of frames) {
+    const checked = dateOnly(frame);
+    if (checked >= from && checked <= to && frame.observedVoice?.length) observed.push(checked);
+    for (const [day, regions] of Object.entries(frame.dailySocial || {})) {
+      if (day >= from && day <= to && regions[area]) Object.assign(days[day] ??= {}, regions[area]);
+    }
+  }
+  const entries = Object.entries(days).sort(([a], [b]) => a.localeCompare(b));
+  const daily = entries.map(([period, channels]) => ({ period, channels }));
+  if (!daily.length && !observed.length) return null;
+  const monthMap = new Map();
+  const addTones = (target, source) => {
+    for (const tone of Object.keys(labels)) target[tone] = (target[tone] || 0) + (source[tone] || 0);
+  };
+  for (const [day, channels] of entries) {
+    const month = day.slice(0, 7);
+    if (!monthMap.has(month)) monthMap.set(month, {});
+    for (const [key, sample] of Object.entries(channels)) {
+      const bucket = monthMap.get(month);
+      const total = bucket[key] ??= { count: 0, tones: {}, scoreTotal: 0, tags: [], tagScores: {} };
+      total.count += sample.count;
+      total.scoreTotal += sample.scoreTotal;
+      addTones(total.tones, sample.tones);
+      for (const [word, count, tones] of sample.tags) {
+        let tag = total.tags.find(entry => entry[0] === word);
+        if (!tag) {
+          tag = [word, 0, {}];
+          total.tags.push(tag);
+        }
+        tag[1] += count;
+        addTones(tag[2], tones);
+        total.tagScores[word] = (total.tagScores[word] || 0) + (sample.tagScores?.[word] || 0);
+      }
+    }
+  }
+  return {
+    daily, monthly: Array.from(monthMap, ([period, channels]) => ({ period, channels })),
+    observed: [...new Set(observed)], from: daily[0]?.period, to: daily.at(-1)?.period,
+  };
+}
+
 async function applyFilters(event, refreshAt) {
   event?.preventDefault();
   const from = $('from').value;
@@ -403,22 +439,9 @@ async function applyFilters(event, refreshAt) {
   const version = ++request;
   historyPending = true;
   if (!refreshAt) $('history-status').textContent = '선택 기간의 자료를 불러오는 중입니다.';
-  const params = new URLSearchParams({ from, to, area });
-  const [summary, voice] = await Promise.all([
-    read('https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/api/public-history?' + params).catch(() => null),
-    read('https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/api/citizen-history?' + params).catch(() => null),
-  ]);
-  if (version !== request) return;
-  if (refreshAt && (!summary && collection || !voice && citizen)) {
-    historyPending = false;
-    return;
-  }
-  const publicationSearchEnd = new Date(Date.parse(to) + 30 * 86400_000).toISOString().slice(0, 10);
-  const migrated = summary ? dateAt(Date.now()).slice(0, 7) : '';
-  const start = migrated ? new Date(migrated + '-01T00:00:00Z') : null;
-  if (start) start.setUTCMonth(start.getUTCMonth() - 5);
-  const floor = start?.toISOString().slice(0, 10);
-  const dates = index.filter(date => date >= from && date <= publicationSearchEnd && (!summary || !voice || from < floor && date < floor));
+  const summary = lastHealth;
+  const publicationSearchEnd = new Date(Date.parse(to) + 29 * DAY).toISOString().slice(0, 10);
+  const dates = index.filter(date => date >= from && date <= publicationSearchEnd);
   const loaded = [];
   let failed = 0;
   // Limit simultaneous requests for both static hosting and the archive API.
@@ -430,6 +453,8 @@ async function applyFilters(event, refreshAt) {
       else failed++;
     }
   }
+  const records = [...loaded, ...(summary ? [summary] : [])];
+  const voice = publishedVoice(records, from, to, area);
   historyPending = false;
   historyCheckedAt = summary?.checkedAt || refreshAt || lastHealth?.checkedAt;
   query = { from, to, area };
@@ -461,7 +486,7 @@ async function applyFilters(event, refreshAt) {
   }
   $('history-status').textContent = voice
     ? '선택 기간 시민 출처 응답 ' + voice.observed.length + '일 · 공공·언론 자료 ' + selectedRecords().length + '건' +
-      (summary ? '' : ' · 공공자료 보관 API 연결 실패')
+      (summary ? '' : ' · 최신 수집 파일 연결 지연')
     : '선택 기간의 저장된 수집 기록 ' + snapshots.length + '일' +
     (failed ? ' · 읽기 실패 ' + failed + '일' : '') + (snapshots.length ? '' : ' · 등록된 공식 자료는 아래에서 조회할 수 있습니다.');
   renderTrend();
@@ -491,7 +516,7 @@ async function start() {
       location.replace(target.href);
       return;
     }
-    const [data, archive] = await Promise.all([read('data.json'), read('https://uijeongbu-sentiment-public.uijeongbu-ci-2581.chatgpt.site/history/index.json').catch(() => null)]);
+    const [data, archive] = await Promise.all([read('data.json'), read(dataRoot + 'history/index.json').catch(() => null)]);
     base = data;
     setRecentPeriod();
     showArchive(archive);
@@ -512,7 +537,8 @@ async function start() {
     $('record-type').addEventListener('change', () => { if (query) { limit = 25; renderRecords(); } });
     $('more-records').addEventListener('click', () => { limit += 25; renderRecords(); });
     $('history-form').addEventListener('submit', applyFilters);
-    await Promise.all([applyFilters(), updateHealth()]);
+    await updateHealth();
+    await applyFilters();
     window.setInterval(updateHealth, 60_000);
   } catch {
     $('history-status').textContent = '통계 자료를 불러오지 못했습니다. 페이지를 새로고침해 주세요.';
