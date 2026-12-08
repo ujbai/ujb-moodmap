@@ -130,11 +130,12 @@ class SameOriginRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def get(url, maximum=2000000, *, token=None):
+def get(url, maximum=2000000, *, token=None, form=None):
     headers = {"User-Agent": BOT, "Accept": "*/*"}
     if token:
         headers["Authorization"] = "Bearer " + token
-    req = Request(url, headers=headers)
+    body = urlencode(form).encode() if form is not None else None
+    req = Request(url, data=body, headers=headers)
     opener = build_opener(SameOriginRedirect()).open if token else urlopen
     with opener(req, timeout=12) as response:
         origin, destination = urlsplit(url), urlsplit(response.url)
@@ -341,6 +342,79 @@ def press_rows(data, url, regional):
     return rows
 
 
+class PressSearch(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.forms = []
+        self.form = None
+        self.select = None
+        self.option = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form":
+            self.form = {"action": a.get("action", ""), "method": a.get("method", "get").lower(),
+                         "fields": {}, "city": None, "search": None}
+        elif self.form is not None and tag == "input" and a.get("name") and "disabled" not in a:
+            kind = a.get("type", "text").lower()
+            if kind in {"text", "hidden", "search", "date"}:
+                self.form["fields"][a["name"]] = a.get("value", "")
+            if kind in {"text", "search"} and "검색어" in (a.get("placeholder", "") + a.get("title", "")):
+                self.form["search"] = a["name"]
+        elif self.form is not None and tag == "select":
+            self.select = a.get("name") if "disabled" not in a else None
+        elif self.select and tag == "option":
+            self.option = (a.get("value"), "selected" in a, [])
+
+    def handle_data(self, data):
+        if self.option is not None:
+            self.option[2].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "option" and self.option is not None:
+            value, selected, text = self.option
+            title = clean("".join(text))
+            value = title if value is None else value
+            if selected or self.select not in self.form["fields"]:
+                self.form["fields"][self.select] = value
+            if value and title in {"의정부", "의정부시"}:
+                self.form["city"] = (self.select, value)
+            self.option = None
+        elif tag == "select":
+            self.select = None
+        elif tag == "form" and self.form is not None:
+            self.forms.append(self.form)
+            self.form = None
+
+
+def regional_press_rows(data, url):
+    initial = press_rows(data, url, True)
+    search = PressSearch()
+    search.feed(page_text(data))
+    routes = []
+    for form in search.forms:
+        target = link_on_site(url, form["action"], "/briefing/brief_sigun.do")
+        if target and urlsplit(target).path == urlsplit(url).path and form["method"] in {"get", "post"}:
+            if form["city"]:
+                routes.insert(0, (target, form, form["city"]))
+            elif form["search"]:
+                routes.append((target, form, (form["search"], "의정부")))
+    if not routes:
+        return initial
+    target, form, (key, value) = routes[0]
+    fields = {**form["fields"], key: value}
+    for field in fields:
+        if field.lower() in {"page", "pageno", "pageindex", "currentpage"}:
+            fields[field] = "1"
+    if form["method"] == "get":
+        parts = urlsplit(target)
+        target = urlunsplit(parts._replace(query="&".join(filter(None, (parts.query, urlencode(fields))))))
+        filtered = get(target)
+    else:
+        filtered = get(target, form=fields)
+    return [*initial, *press_rows(filtered, url, True)]
+
+
 class PublicPage(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -500,8 +574,10 @@ def collect(task, context):
                 rows = notice_rows(data) if key == "cityNotice" else council_rows(data, url)
             elif mode == "land":
                 rows = land_rows(data, url)
-            elif mode in ("ggPress", "cityPress"):
-                rows = press_rows(data, url, mode == "ggPress")
+            elif mode == "ggPress":
+                rows = regional_press_rows(data, url)
+            elif mode == "cityPress":
+                rows = press_rows(data, url, False)
             elif mode == "communityPage":
                 rows = community_rows(data, url, key)
             elif mode == "meta":
@@ -510,7 +586,8 @@ def collect(task, context):
                 rows = xml_rows(data)
             records = [record for row in rows if (record := normalize(row, key, mode, context))]
         attempt.update(state="reachable" if mode == "page" else "checked" if records else "empty",
-                       reason="collected" if records or mode == "page" else "no_eligible_results")
+                       reason="collected" if records or mode == "page" else "no_eligible_results",
+                       records=len(records))
     except HTTPError as error:
         reason = {401: "access_denied", 403: "access_denied", 429: "rate_limited"}.get(error.code, "http_error")
         attempt.update(state="restricted" if error.code in (401, 403, 429) else "error",
