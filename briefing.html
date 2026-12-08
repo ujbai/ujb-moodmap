@@ -9,8 +9,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400..800&amp;display=swap">
 <link rel="stylesheet" href="style.css?v=briefing-priority">
-<link rel="stylesheet" href="briefing.css?v=briefing-priority">
-<script type="module" src="briefing.js?v=briefing-priority"></script>
+<link rel="stylesheet" href="briefing.css?v=visit-index">
+<script type="module" src="briefing.js?v=visit-index"></script>
 </head>
 <body class="briefing">
 <header class="mast">
@@ -29,6 +29,7 @@
     <div class="hero-main">
       <h1>주요 추천 현안</h1>
       <p class="hero-summary">최근 지역 현안과 공개 근거를 보고, 행정동별 주요 자료를 확인하세요.</p>
+      <a class="brief-visit-shortcut" href="#visit">행정동 1장 브리핑 바로가기 <span aria-hidden="true">↓</span></a>
     </div>
     <div class="hero-meta">
       <div class="hero-meta-row"><span class="hero-meta-label">자료 조회 기간</span><p id="brief-period" class="display-period">확인 중</p></div>
@@ -43,9 +44,9 @@
 
   <section id="visit" class="insight-card brief-panel" aria-labelledby="visit-title">
     <div class="brief-panel-head">
-      <div><h2 id="visit-title">행정동 1장 브리핑</h2><p>선택한 동의 공개 자료에 같은 기준을 적용합니다. 주요 현안과 최신 원문, 관련 시 사업을 한 장에서 확인하세요.</p></div>
+      <div><h2 id="visit-title">행정동 1장 브리핑</h2><p class="no-print">방문할 동을 선택하면 주요 현안과 현장에서 확인할 질문을 볼 수 있습니다.</p></div>
       <div class="brief-tools no-print">
-        <label>방문할 동<select id="visit-area"></select></label>
+        <label>방문할 동<select id="visit-area" disabled></select></label>
         <button id="print-visit" type="button" class="brief-secondary" disabled>인쇄 · PDF 저장</button>
       </div>
     </div>

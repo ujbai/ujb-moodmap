@@ -48,18 +48,13 @@ let data;
 let recent = [];
 let lastDataCheck;
 let checkingPublicData = false;
+let renderedVisit = '';
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
   if (text) el.textContent = text;
   if (className) el.className = className;
   return el;
-}
-
-function labeled(label, value) {
-  const line = node('p');
-  line.append(node('strong', label + ' '), document.createTextNode(value));
-  return line;
 }
 
 function list(children, ordered = false) {
@@ -146,7 +141,7 @@ function topicCount(topic, total) {
 }
 
 function sourceLabel(record) {
-  if (record.notice) return [record.notice.number, record.notice.department, record.notice.boardOnly ? '시청 목록' : ''].filter(Boolean).join(' · ');
+  if (record.notice) return [record.notice.number, record.notice.department, record.notice.boardOnly ? (record.source === '국토교통부 토지이음' ? '토지이음 목록' : '시청 목록') : ''].filter(Boolean).join(' · ');
   return record.source || '공개 자료';
 }
 
@@ -225,10 +220,63 @@ function renderRecommendations(topics, cutoff) {
   }));
 }
 
-function reportSection(title, content, empty, ordered = false) {
-  const section = node('section');
-  section.append(node('h4', title), content.length ? list(content, ordered) : node('p', empty));
+const visitSections = {
+  'visit-issues': '주요 현안',
+  'visit-questions': '주민에게 물어볼 질문',
+  'visit-projects': '관련 시 사업',
+  'visit-neighbors': '인접 동 현안',
+};
+
+function visitIndex() {
+  const index = node('nav', '', 'visit-index no-print');
+  index.setAttribute('aria-label', '브리핑 목차');
+  index.append(node('p', '목차', 'visit-index-label'));
+  index.append(list(Object.entries(visitSections).map(([id, label], i) => {
+    const link = node('a');
+    link.href = '#' + id;
+    const marker = node('span', String(i + 1).padStart(2, '0'), 'visit-section-number');
+    marker.setAttribute('aria-hidden', 'true');
+    link.append(marker, node('span', label));
+    if (location.hash === '#' + id) link.setAttribute('aria-current', 'location');
+    return link;
+  }), true));
+  return index;
+}
+
+function updateVisitIndex() {
+  for (const link of document.querySelectorAll('.visit-index a')) {
+    if (link.hash === location.hash) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+}
+
+function reportSection(id, items, empty, ordered = false) {
+  const section = node('section', '', 'visit-section');
+  section.id = id;
+  const heading = node('h4', visitSections[id]);
+  heading.id = id + '-title';
+  heading.tabIndex = -1;
+  section.setAttribute('aria-labelledby', heading.id);
+  const body = items.length ? list(items, ordered) : node('p', empty, 'visit-empty');
+  if (items.length) body.className = ordered ? 'visit-items visit-items-ranked' : 'visit-items';
+  section.append(heading, body);
   return section;
+}
+
+function visitMetric(label, value, detail) {
+  const item = node('div', '', 'visit-metric');
+  const total = node('dd', value, 'visit-metric-value');
+  if (detail) total.append(node('span', detail, 'visit-metric-detail'));
+  item.append(node('dt', label), total);
+  return item;
+}
+
+function visitEvidence(record, relation = '') {
+  const item = node('div', '', 'visit-evidence');
+  item.append(sourceLink(record.evidence, record.evidence.title));
+  item.append(node('span', [displayDate(record.date), sourceLabel(record), relation].filter(Boolean).join(' · '),
+    'visit-evidence-meta'));
+  return item;
 }
 
 function visitQuestions(localRecords) {
@@ -256,11 +304,14 @@ function renderVisit(cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayM
   const local = recent.filter(item => relatedAreas(item).includes(selected.id));
   const neighbors = recent.filter(item => !relatedAreas(item).includes(selected.id) &&
     relatedAreas(item).some(id => near.includes(id)));
+  const signature = JSON.stringify([selected.id, cutoff, local, neighbors]);
+  if (renderedVisit === signature) return;
+  renderedVisit = signature;
   const localTopics = briefTopics(local, cutoff).slice(0, 3);
   const neighborTopics = briefTopics(neighbors, cutoff).slice(0, 2);
   const localProjects = rankedProjects(local, cutoff).filter(({ guidance, records }) =>
     records.length || guidance.areas.includes(selected.id)).slice(0, 3);
-  const localEvidence = item => evidenceLink(item, item.districts?.includes(selected.id) ? ''
+  const localEvidence = item => visitEvidence(item, item.districts?.includes(selected.id) ? ''
     : item.candidates?.includes(selected.id) ? '후보 동' : '관련 사업');
   const questionRecords = new Map();
   for (const topic of localTopics) {
@@ -273,37 +324,57 @@ function renderVisit(cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayM
   }
   const topicSummary = localTopics.map(topic => {
     const entry = node('div');
-    entry.append(node('strong', topic.name + ' · ' + topicCount(topic, local.length)),
-      list(topic.records.slice(0, 2).map(localEvidence)));
+    const title = node('div', '', 'visit-item-head');
+    title.append(node('strong', topic.name), node('span', topicCount(topic, local.length), 'visit-item-stat'));
+    const sources = list(topic.records.slice(0, 2).map(localEvidence));
+    sources.className = 'visit-evidence-list';
+    entry.append(title, sources);
     return entry;
   });
   const neighborSummary = neighborTopics.map(topic => {
     const item = topic.records[0];
-    return evidenceLink(item, topic.name + ' · ' + districtNames(relatedAreas(item).filter(id => near.includes(id))));
+    const entry = node('div');
+    entry.append(node('strong', topic.name, 'visit-neighbor-topic'),
+      visitEvidence(item, districtNames(relatedAreas(item).filter(id => near.includes(id)))));
+    return entry;
   });
 
   const report = byId('visit-report');
-  const heading = node('h3', selected.name + ' 1장 브리핑');
-  const population = labeled('주민등록 인구', number.format(selected.population) + '명 · ' + data.month.replace('-', '년 ') + '월 기준');
-  const meta = labeled('최근 30일 공개 자료', number.format(local.length) + '건');
+  const active = document.activeElement;
+  const focusedLink = active?.closest('.visit-index a')?.hash;
+  const focusedHeading = report.contains(active) && active.matches('.visit-section h4') ? active.id : '';
+  const overview = node('header', '', 'visit-overview');
+  const title = node('h3', selected.name + ' 1장 브리핑');
+  const metrics = node('dl', '', 'visit-metrics');
+  metrics.append(
+    visitMetric('주민등록 인구', number.format(selected.population) + '명', data.month.replace('-', '년 ') + '월 기준'),
+    visitMetric('최근 30일 공개 자료', number.format(local.length) + '건'),
+  );
+  overview.append(title, metrics);
+
+  const layout = node('div', '', 'visit-layout');
   const sections = node('div', '', 'brief-visit-grid');
   sections.append(
-    reportSection('주요 현안 · 언급 비중과 최신 근거', topicSummary.length ? topicSummary : local.slice(0, 4).map(localEvidence), '해당 동과 연결된 최근 공개 자료가 없습니다.', true),
-    reportSection('주민에게 물어볼 질문', visitQuestions([...questionRecords.values()]), '질문을 연결할 최근 지역 현안이 없습니다.'),
-    reportSection('관련 시 사업과 대응 단계', localProjects.map(({ issue, guidance, records }) => {
+    reportSection('visit-issues', topicSummary.length ? topicSummary : local.slice(0, 4).map(localEvidence),
+      '해당 동과 연결된 최근 공개 자료가 없습니다.', true),
+    reportSection('visit-questions', visitQuestions([...questionRecords.values()]), '질문을 연결할 최근 지역 현안이 없습니다.'),
+    reportSection('visit-projects', localProjects.map(({ issue, guidance, records }) => {
       const entry = node('div');
       const latest = records[0];
-      const link = sourceLink(latest?.evidence || issue.links[0],
-        [issue.title, issue.status, latest ? '최근 30일 ' + records.length + '건' : '등록 근거'].join(' · '));
-      entry.append(link);
-      if (guidance.ask) entry.append(node('p', guidance.ask));
+      const title = sourceLink(latest?.evidence || issue.links[0], issue.title);
+      entry.append(title, node('span', [issue.status, latest ? '최근 30일 ' + records.length + '건' : '등록 근거'].join(' · '),
+        'visit-evidence-meta'));
+      if (guidance.ask) entry.append(node('p', guidance.ask, 'visit-project-question'));
       return entry;
     }), '현재 연결된 시 사업 근거가 없습니다.'),
-    reportSection('인접 동 현안·자료', neighborSummary.length ? neighborSummary :
-      neighbors.slice(0, 2).map(item => evidenceLink(item, districtNames(relatedAreas(item).filter(id => near.includes(id))))),
+    reportSection('visit-neighbors', neighborSummary.length ? neighborSummary :
+      neighbors.slice(0, 2).map(item => visitEvidence(item, districtNames(relatedAreas(item).filter(id => near.includes(id))))),
     '현재 연결된 인접 동 자료가 없습니다.'),
   );
-  report.replaceChildren(heading, population, meta, sections);
+  layout.append(visitIndex(), sections);
+  report.replaceChildren(overview, layout);
+  if (focusedHeading) byId(focusedHeading)?.focus({ preventScroll: true });
+  if (focusedLink) [...report.querySelectorAll('.visit-index a')].find(link => link.hash === focusedLink)?.focus({ preventScroll: true });
 }
 
 function renderViews() {
@@ -375,6 +446,7 @@ async function start() {
   }
   const requested = new URLSearchParams(location.search).get('area');
   visitSelect.value = district(requested) ? requested : 'gosan';
+  visitSelect.disabled = false;
   function syncNav() {
     for (const id of ['map-link', 'dashboard-link', 'display-link', 'briefing-link']) {
       const link = byId(id);
@@ -391,11 +463,19 @@ async function start() {
     syncNav();
     renderVisit();
   });
+  window.addEventListener('hashchange', () => {
+    updateVisitIndex();
+    const id = location.hash.slice(1);
+    if (Object.hasOwn(visitSections, id)) byId(id + '-title')?.focus({ preventScroll: true });
+  });
   byId('print-visit').disabled = false;
   byId('print-visit').addEventListener('click', () => window.print());
   recent = mergeRecords(data.records);
   renderViews();
-  if (location.hash === '#visit') byId('visit').scrollIntoView();
+  const initialSection = location.hash.slice(1);
+  if (initialSection === 'visit' || Object.hasOwn(visitSections, initialSection)) {
+    byId(initialSection)?.scrollIntoView();
+  }
   if (!await updatePublicData()) setTimeout(updatePublicData, 12000);
   setInterval(updatePublicData, 60_000);
 }
