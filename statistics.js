@@ -395,7 +395,7 @@ function publishedVoice(frames, from, to, area) {
   }
   const entries = Object.entries(days).sort(([a], [b]) => a.localeCompare(b));
   const daily = entries.map(([period, channels]) => ({ period, channels }));
-  if (!daily.length && !observed.length) return null;
+  if (!daily.length) return null;
   const monthMap = new Map();
   const addTones = (target, source) => {
     for (const tone of Object.keys(labels)) target[tone] = (target[tone] || 0) + (source[tone] || 0);
@@ -405,19 +405,19 @@ function publishedVoice(frames, from, to, area) {
     if (!monthMap.has(month)) monthMap.set(month, {});
     for (const [key, sample] of Object.entries(channels)) {
       const bucket = monthMap.get(month);
-      const total = bucket[key] ??= { count: 0, tones: {}, scoreTotal: 0, tags: [], tagScores: {} };
+      const total = bucket[key] ??= { count: 0, tones: {}, scoreTotal: 0, tags: [] };
       total.count += sample.count;
       total.scoreTotal += sample.scoreTotal;
       addTones(total.tones, sample.tones);
-      for (const [word, count, tones] of sample.tags) {
+      for (const [word, count, tones, score] of sample.tags) {
         let tag = total.tags.find(entry => entry[0] === word);
         if (!tag) {
-          tag = [word, 0, {}];
+          tag = [word, 0, {}, 0];
           total.tags.push(tag);
         }
         tag[1] += count;
         addTones(tag[2], tones);
-        total.tagScores[word] = (total.tagScores[word] || 0) + (sample.tagScores?.[word] || 0);
+        tag[3] += Number.isFinite(score) ? score : 100 * ((tones.positive || 0) - (tones.negative || 0));
       }
     }
   }

@@ -80,11 +80,13 @@ def news(query):
 SOURCES = {
     "official": [("direct", RSS + i) for i in ("1", "3", "4")],
     "cityNotice": [("board", NOTICE)],
-    "press": [("direct", RSS + "5"), ("index", news("의정부시 OR 민락동 OR 고산동"))],
+    "press": [("direct", RSS + "5"), ("direct", "https://ujbpost.com/feed/"),
+              ("index", news("의정부시 OR 민락동 OR 고산동"))],
     "council": [("board", COUNCIL + "/svc/bbs/BoardList.do?bbsMnuCd=MNU002300000409")],
     "councilVoice": [("board", COUNCIL + "/svc/ctz/FreeBbsList.do?bbsMnuCd=MNU001300000482")],
     "councilPetition": [("board", COUNCIL + "/svc/ctz/MinwonList.do?bbsMnuCd=MNU001300000483")],
     "blog": [("approved", "https://platform-refine.tistory.com/rss")],
+    "newsletter": [("approved", "https://maily.so/hiujb/feed")],
     "agency": [("index", news("의정부 경기도 OR 의정부교육지원청"))],
     "youtube": [("direct", "https://www.youtube.com/feeds/videos.xml?channel_id=UCKnSSd_nGpDKDV3VAabDXlg")],
 }
@@ -342,10 +344,10 @@ def sample(items):
             counters[word][item["tone"]] += 1
             scores[word] += item["score"]
     breakdown = lambda counter: {tone: counter[tone] for tone in tones}
-    tags = sorted(([word, counter.total(), breakdown(counter)] for word, counter in counters.items()
+    tags = sorted(([word, counter.total(), breakdown(counter), scores[word]] for word, counter in counters.items()
                    if counter.total() >= 3), key=lambda tag: (-tag[1], tag[0]))
     return {"count": len(items), "tones": tones, "scoreTotal": sum(i["score"] for i in items),
-            "tags": tags, "tagScores": {word: scores[word] for word, _, _ in tags}}
+            "tags": tags}
 
 
 def social_groups(records, districts):
@@ -460,6 +462,14 @@ def main():
             if channels:
                 daily_social.setdefault(date_key, {}).setdefault(area, {}).update(channels)
     socials = social_groups(list(voice_new.values()), districts)
+    spatial = defaultdict(list)
+    for item in voice_new.values():
+        spatial[(item["feed"], tuple(item["districts"]))].append(item)
+    spatial_samples = []
+    for (_, areas), items in spatial.items():
+        if len(items) >= 3:
+            spatial_samples.append({**sample(items), "districts": list(areas),
+                                    "level": "direct" if len(areas) == 1 else "multiple" if areas else "city"})
     alerts, success = alert_groups(list(voice_new.values()), observations_by_feed, today)
     new = len(public.keys() - previous_public.keys() - initial_ids)
     snapshot = {
@@ -467,7 +477,7 @@ def main():
         "dataChangedAt": checked_at if new else old.get("dataChangedAt"),
         "statuses": statuses, "pages": pages,
         "news": sorted(public.values(), key=lambda r: (r["date"], r["id"]), reverse=True),
-        "social": socials, "dailySocial": daily_social, "alerts": alerts,
+        "social": socials, "spatialSocial": spatial_samples, "dailySocial": daily_social, "alerts": alerts,
         "observedVoice": sorted(observations), "citizenCoverage": {"successfulDays": success},
         "changes": {"newPublicRecords": new},
     }
