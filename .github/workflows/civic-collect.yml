@@ -30,6 +30,11 @@ jobs:
           git fetch origin refs/heads/civic-data
           git worktree add --detach "$RUNNER_TEMP/civic-data" FETCH_HEAD
       - name: Collect public records
+        env:
+          CIVIC_INSTAGRAM_ID: ${{ vars.CIVIC_INSTAGRAM_ID }}
+          CIVIC_INSTAGRAM_TOKEN: ${{ secrets.CIVIC_INSTAGRAM_TOKEN }}
+          CIVIC_FACEBOOK_ID: ${{ vars.CIVIC_FACEBOOK_ID }}
+          CIVIC_FACEBOOK_TOKEN: ${{ secrets.CIVIC_FACEBOOK_TOKEN }}
         run: python3 scripts/collect_civic.py --output "$RUNNER_TEMP/civic-data"
       - name: Publish snapshots
         working-directory: ${{ runner.temp }}/civic-data

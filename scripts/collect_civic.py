@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import socket
 from collections import Counter, defaultdict
@@ -13,8 +14,8 @@ from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
@@ -24,6 +25,16 @@ CITY = "https://www.ui4u.go.kr"
 RSS = CITY + "/portal/rssservice/RssServiceDetail.do?rssId=1000000000000000000"
 NOTICE = CITY + "/portal/saeol/gosiList.do?mId=0301040000&seCode=01"
 COUNCIL = "https://www.ujbcl.go.kr"
+CITY_PRESS = CITY + "/portal/bbs/list.do?mId=0301020000&ptIdx=1709"
+GG_PRESS = "https://gnews.gg.go.kr/briefing/brief_sigun.do"
+LAND_NOTICES = "https://www.eum.go.kr/web/gs/gv/gvGosiList.jsp?" + urlencode({
+    "select2": "4100000000", "select3": "4115000000", "selSggCd": "4115000000", "pageNo": 1, "listSize": 10,
+})
+DAANGN = "https://cafe.daangn.com"
+DAANGN_CAFE = DAANGN + quote("/uijeongbu-mam-1/boards/동네정보-나누기-MdQ8kr2P")
+DAANGN_COMMUNITY = DAANGN + "/uijeongbuyang-2"
+SOCIAL_EXCLUDE = re.compile(r"중고|판매합니다|팝니다|직거래|구매대행|광고|체험단|구인|구직|분양|임대문의|사례금")
+
 REGION = re.compile(r"의정부|민락|장암동|신곡[12]?동|가능동|녹양동|호원[12]?동|고산동|자금동|송산[123]?동|흥선동")
 PRIVATE = re.compile(r"공시\s*송달|주민\s*등록|민방위.*과태료|체납|행정처분|합격자|선발\s*결과|위촉\s*대상|개인정보|(?:01[016789])[- .]?\d{3,4}[- .]?\d{4}|\d{6}[- ]?[1-4]\d{6}")
 TOPICS = {
@@ -78,8 +89,11 @@ def news(query):
 
 
 SOURCES = {
-    "official": [("direct", RSS + i) for i in ("1", "3", "4")],
-    "cityNotice": [("board", NOTICE)],
+    "official": [("cityPress", CITY_PRESS), ("ggPress", GG_PRESS),
+                 *(("direct", RSS + i) for i in ("3", "1", "4"))],
+    "cityNotice": [("board", NOTICE), ("land", LAND_NOTICES)],
+    "cafe": [("communityPage", DAANGN_CAFE)],
+    "daangn": [("communityPage", DAANGN_COMMUNITY)],
     "press": [("direct", RSS + "5"), ("direct", "https://ujbpost.com/feed/"),
               ("index", news("의정부시 OR 민락동 OR 고산동"))],
     "council": [("board", COUNCIL + "/svc/bbs/BoardList.do?bbsMnuCd=MNU002300000409")],
@@ -108,10 +122,23 @@ def save(path, value):
     temporary.replace(path)
 
 
-def get(url, maximum=2000000):
-    req = Request(url, headers={"User-Agent": BOT, "Accept": "*/*"})
-    with urlopen(req, timeout=12) as response:
-        if urlsplit(response.url).scheme != "https":
+class SameOriginRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if (old.scheme, old.netloc) != (new.scheme, new.netloc):
+            raise SourceError("access_denied")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def get(url, maximum=2000000, *, token=None):
+    headers = {"User-Agent": BOT, "Accept": "*/*"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = Request(url, headers=headers)
+    opener = build_opener(SameOriginRedirect()).open if token else urlopen
+    with opener(req, timeout=12) as response:
+        origin, destination = urlsplit(url), urlsplit(response.url)
+        if destination.scheme != "https" or (token and destination.netloc != origin.netloc):
             raise SourceError("access_denied")
         data = response.read(maximum + 1)
         if len(data) > maximum:
@@ -206,7 +233,7 @@ class Table(HTMLParser):
 
 def notice_rows(data):
     parser = Table()
-    parser.feed(data.decode("utf-8", "replace"))
+    parser.feed(page_text(data))
     found = []
     for row in parser.rows:
         if len(row) >= 5 and re.fullmatch(r"\d{4}[-.]\d{2}[-.]\d{2}", row[4]):
@@ -222,7 +249,7 @@ def notice_rows(data):
 
 def council_rows(data, url):
     parser = Table()
-    content = data.decode("utf-8", "replace")
+    content = page_text(data)
     parser.feed(content)
     recognized = False
     records = []
@@ -236,9 +263,166 @@ def council_rows(data, url):
         stamp = parse_time(row[3].replace(".", "-"))
         if stamp:
             records.append((row[1], urljoin(url, path), stamp, "", None))
-    if not recognized and not re.search(r"등록된 게시물[이이가]|게시물이 없습니다|등록된 글이 없습니다", content):
+    if not recognized and not re.search(r"등록된 게시물[이가]|게시물이 없습니다|등록된 글이 없습니다", content):
         raise SourceError("response_format")
     return records
+
+
+def page_text(data):
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp949", "replace")
+
+
+def plain_date(value):
+    match = re.fullmatch(r"(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\.?", value)
+    if not match:
+        return None
+    try:
+        return datetime(*(int(part) for part in match.groups()), tzinfo=KST)
+    except ValueError:
+        return None
+
+
+def link_on_site(base, path, prefix):
+    url = urljoin(base, path)
+    candidate = urlsplit(url)
+    if candidate.scheme == "https" and candidate.netloc == urlsplit(base).netloc and candidate.path.startswith(prefix):
+        return url
+    return None
+
+
+def land_rows(data, url):
+    parser = Table()
+    content = page_text(data)
+    parser.feed(content)
+    seen = False
+    rows = []
+    for row, (links, locked) in zip(parser.rows, parser.metadata):
+        if len(row) < 4 or not (stamp := plain_date(row[0])):
+            continue
+        seen = True
+        number = re.search(r"^(?:경기도 )?의정부시 고시 제\s*(\d{4})\s*-\s*(\d+)\s*호$", row[1])
+        if locked or not number:
+            continue
+        detail = link_on_site(url, links.get(2, ""), "/web/gs/gv/gvGosiDet.jsp")
+        agency = row[3] if row[3] and row[3] != "의정부시" else ""
+        rows.append((row[2], detail or url, stamp, "국토교통부 토지이음", {
+            "number": f"의정부시 고시 제{number[1]}-{number[2]}호",
+            "department": agency, "boardOnly": detail is None,
+        }))
+    if not seen and not ("고시정보 목록" in content and "데이터가 없습니다" in content):
+        raise SourceError("response_format")
+    return rows
+
+
+def press_rows(data, url, regional):
+    parser = Table()
+    content = page_text(data)
+    parser.feed(content)
+    rows = []
+    recognized = False
+    for row, (links, locked) in zip(parser.rows, parser.metadata):
+        stamp = next((parsed for value in reversed(row[2:]) if (parsed := plain_date(value))), None)
+        if not stamp or not row[0].replace(",", "").isdigit():
+            continue
+        recognized = True
+        if locked or regional and "의정부시" not in row[2:3]:
+            continue
+        prefix = "/briefing/" if regional else "/portal/bbs/view.do"
+        detail = link_on_site(url, links.get(1, ""), prefix)
+        if detail and urlsplit(detail).path == urlsplit(url).path:
+            detail = None
+        rows.append((row[1].removesuffix(" 새글"), detail or url, stamp,
+                     "의정부시 보도자료 · 경기도뉴스포털" if regional else "의정부시 보도자료", None))
+    if not recognized and not ("보도자료" in content and re.search(r"게시물이 없습니다|검색 결과가 없습니다", content)):
+        raise SourceError("response_format")
+    return rows
+
+
+class PublicPage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.meta = {}
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "a" and values.get("href"):
+            self.links.append(values["href"])
+        if tag == "meta" and values.get("content"):
+            self.meta[values.get("property") or values.get("name")] = values["content"]
+
+
+def community_rows(data, url, feed):
+    listing = PublicPage()
+    listing.feed(page_text(data))
+    path = "/" + urlsplit(url).path.strip("/").split("/")[0] + "/posts/"
+    candidates = dict.fromkeys(
+        link for href in listing.links
+        if (link := link_on_site(url, quote(href, safe="/:?&=%#"), path))
+    )
+    if not candidates and not listing.meta.get("og:title"):
+        raise SourceError("response_format")
+    rows = []
+    for link in list(candidates)[:8]:
+        try:
+            permission(link)
+            page = PublicPage()
+            page.feed(page_text(get(link)))
+        except HTTPError as error:
+            if error.code == 429:
+                raise
+            continue
+        except (URLError, OSError, SourceError):
+            continue
+        robots = page.meta.get("robots", "").casefold()
+        if "index" not in re.split(r"[,\s]+", robots) or "noindex" in robots or page.meta.get("og:type") != "article":
+            continue
+        stamp = parse_time(page.meta.get("article:published_time", ""))
+        title = page.meta.get("og:title", "").rsplit(" | ", 1)[0]
+        if stamp and title and not SOCIAL_EXCLUDE.search(title) and (
+            REGION.search(title) or feed == "cafe" and any(re.search(pattern, title) for pattern in TOPICS.values())
+        ):
+            rows.append((title, link, stamp, NAMES[feed], None))
+    return rows
+
+
+META = {
+    "instagram": ("INSTAGRAM", "graph.instagram.com", "media", "caption,permalink,timestamp"),
+    "facebook": ("FACEBOOK", "graph.facebook.com", "published_posts", "message,permalink_url,created_time"),
+}
+
+
+def meta_request(feed):
+    env, host, edge, fields = META[feed]
+    identifier = os.environ.get(f"CIVIC_{env}_ID", "")
+    token = os.environ.get(f"CIVIC_{env}_TOKEN", "")
+    if not identifier.isdigit() or not token:
+        return None
+    return f"https://{host}/v27.0/{identifier}/{edge}?" + urlencode({"fields": fields, "limit": 25})
+
+
+def meta_rows(data, feed):
+    payload = json.loads(data)
+    items = payload.get("data")
+    if not isinstance(items, list):
+        if payload.get("error", {}).get("code") in (10, 190, 200):
+            raise SourceError("access_denied")
+        raise SourceError("response_format")
+    rows = []
+    for item in items:
+        title = (item.get("caption") or item.get("message") or "").splitlines()
+        url = item.get("permalink") or item.get("permalink_url") or ""
+        stamp = parse_time(item.get("timestamp") or item.get("created_time") or "")
+        if title and stamp and urlsplit(url).hostname in {
+            "www.instagram.com", "instagram.com", "www.facebook.com", "facebook.com", "m.facebook.com",
+        }:
+            text = title[0][:250]
+            if REGION.search(text) and not SOCIAL_EXCLUDE.search(text):
+                rows.append((text, url, stamp, NAMES[feed], None))
+    return rows
 
 
 def evaluate_title(title):
@@ -307,12 +491,21 @@ def collect(task, context):
     attempt = {"id": key + "-" + str(index), "mode": mode}
     records = []
     try:
-        if mode in ("board", "direct", "approved", "index"):
+        if mode not in ("meta", "page"):
             permission(url)
-        data = get(url)
+        token = os.environ.get(f"CIVIC_{META[key][0]}_TOKEN") if mode == "meta" else None
+        data = get(url, token=token)
         if mode != "page":
             if mode == "board":
                 rows = notice_rows(data) if key == "cityNotice" else council_rows(data, url)
+            elif mode == "land":
+                rows = land_rows(data, url)
+            elif mode in ("ggPress", "cityPress"):
+                rows = press_rows(data, url, mode == "ggPress")
+            elif mode == "communityPage":
+                rows = community_rows(data, url, key)
+            elif mode == "meta":
+                rows = meta_rows(data, key)
             else:
                 rows = xml_rows(data)
             records = [record for row in rows if (record := normalize(row, key, mode, context))]
@@ -407,6 +600,8 @@ def main():
     for key in NAMES:
         approved = [("approved", url) for url in extra.get(key, []) if urlsplit(url).scheme == "https"]
         sources[key] = [*SOURCES.get(key, []), *approved]
+        if key in META and (endpoint := meta_request(key)):
+            sources[key].append(("meta", endpoint))
         tasks.extend((key, i, mode, url) for i, (mode, url) in enumerate(sources[key], 1))
     tasks.extend((key, 1, "page", url) for key, url in PAGES.items())
     results = defaultdict(list)
@@ -423,7 +618,10 @@ def main():
     for key in [*NAMES, *PAGES]:
         entries = results[key]
         attempts = [attempt for attempt, _ in entries]
-        records = {r["id"]: r for _, rows in entries for r in rows}
+        records = {}
+        for _, rows in entries:
+            for record in rows:
+                records.setdefault(record["id"], record)
         states = {a["state"] for a in attempts}
         state = next((s for s in ("reachable", "checked", "empty", "restricted", "error") if s in states), "unconfigured")
         if key in VOICE:

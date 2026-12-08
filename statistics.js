@@ -13,7 +13,8 @@ const states = { registered: '채널 등록', unconfigured: '공개 피드 미�
 const stateStyles = { registered: 'waiting', unconfigured: 'waiting', unavailable: 'error', error: 'error', restricted: 'restricted', empty: 'empty',
   below_threshold: 'success', checked: 'success', reachable: 'success' };
 const modes = { web: '공개 웹 검색', index: '공개 RSS 검색', direct: '공식 RSS·Atom', approved: '공개 RSS·Atom',
-  crawl: '공개 목록 크롤링', naver: 'NAVER API HUB', meta: 'Meta 공식 API', board: '공식 공개 게시판', page: '홈페이지 점검' };
+  land: '국토교통부 토지이음', ggPress: '경기도 시군 보도자료', cityPress: '시청 보도자료 게시판',
+  communityPage: '당근 공개 게시판', crawl: '공개 목록 크롤링', naver: 'NAVER API HUB', meta: 'Meta 공식 API', board: '공식 공개 게시판', page: '홈페이지 점검' };
 const reasons = { public_index_pending: '검증된 검색 자료 대기', public_index_unavailable: '공개 검색 접근 또는 게시일 확인 제한', public_feed_pending: '공개 RSS·Atom 확인 대기', public_feed_unconfigured: '공개 RSS·Atom 주소 미등록', collected: '응답 정상', no_results: '검색 결과 0건', no_eligible_results: '수집 대상 0건',
   authentication_failed: '인증 실패', access_denied: '권한 제한', rate_limited: '요청 제한',
   provider_terms: '이용 조건에 따른 집계 제외', approved_access_required: 'Meta 승인 연동이 없거나 접근 권한 확인 필요',
@@ -376,7 +377,7 @@ function renderRecords() {
     row.append(tags);
     if (item.evidence?.url) {
       row.append(node('small', chart.sourceName(item.evidence.url), 'source-note'));
-      row.append(sourceLink(item.notice?.boardOnly ? '시청 목록에서 공고번호로 찾기' : item.evidence.url.startsWith('https://news.google.com/') ? '공개 검색 경유 원문' : '원문 근거 보기', item.evidence.url));
+      row.append(sourceLink(item.notice?.boardOnly ? (item.source === '국토교통부 토지이음' ? '토지이음 목록에서 고시번호로 찾기' : '시청 목록에서 공고번호로 찾기') : item.evidence.url.startsWith('https://news.google.com/') ? '공개 검색 경유 원문' : '원문 근거 보기', item.evidence.url));
     } else row.append(node('small', '보관 자료 · 원문 근거 없음', 'source-note'));
     return row;
   }));

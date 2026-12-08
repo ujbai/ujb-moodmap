@@ -239,7 +239,7 @@ function recordCard(item) {
   card.append(tags);
   if (item.evidence?.url?.startsWith('https://')) {
     card.append(element('small', 'source-note', window.CivicCharts.sourceName(item.evidence.url)));
-    card.append(link(item.notice?.boardOnly ? '시청 목록에서 공고번호로 찾기' : item.evidence.url.startsWith('https://news.google.com/') ? '공개 검색 경유 원문' : '원문 근거 보기', item.evidence.url, 'original-link'));
+    card.append(link(item.notice?.boardOnly ? (item.source === '국토교통부 토지이음' ? '토지이음 목록에서 고시번호로 찾기' : '시청 목록에서 공고번호로 찾기') : item.evidence.url.startsWith('https://news.google.com/') ? '공개 검색 경유 원문' : '원문 근거 보기', item.evidence.url, 'original-link'));
   } else card.append(element('small', 'source-note', '보관 자료 · 원문 근거 없음'));
   return card;
 }
