@@ -13,7 +13,7 @@ from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
@@ -23,6 +23,7 @@ BOT = "UijeongbuMoodmap"
 CITY = "https://www.ui4u.go.kr"
 RSS = CITY + "/portal/rssservice/RssServiceDetail.do?rssId=1000000000000000000"
 NOTICE = CITY + "/portal/saeol/gosiList.do?mId=0301040000&seCode=01"
+COUNCIL = "https://www.ujbcl.go.kr"
 REGION = re.compile(r"의정부|민락|장암동|신곡[12]?동|가능동|녹양동|호원[12]?동|고산동|자금동|송산[123]?동|흥선동")
 PRIVATE = re.compile(r"공시\s*송달|주민\s*등록|민방위.*과태료|체납|행정처분|합격자|선발\s*결과|위촉\s*대상|개인정보|(?:01[016789])[- .]?\d{3,4}[- .]?\d{4}|\d{6}[- ]?[1-4]\d{6}")
 TOPICS = {
@@ -80,7 +81,10 @@ SOURCES = {
     "official": [("direct", RSS + i) for i in ("1", "3", "4")],
     "cityNotice": [("board", NOTICE)],
     "press": [("direct", RSS + "5"), ("index", news("의정부시 OR 민락동 OR 고산동"))],
-    "council": [("index", news("의정부시의회"))],
+    "council": [("board", COUNCIL + "/svc/bbs/BoardList.do?bbsMnuCd=MNU002300000409")],
+    "councilVoice": [("board", COUNCIL + "/svc/ctz/FreeBbsList.do?bbsMnuCd=MNU001300000482")],
+    "councilPetition": [("board", COUNCIL + "/svc/ctz/MinwonList.do?bbsMnuCd=MNU001300000483")],
+    "blog": [("approved", "https://platform-refine.tistory.com/rss")],
     "agency": [("index", news("의정부 경기도 OR 의정부교육지원청"))],
     "youtube": [("direct", "https://www.youtube.com/feeds/videos.xml?channel_id=UCKnSSd_nGpDKDV3VAabDXlg")],
 }
@@ -166,12 +170,22 @@ class Table(HTMLParser):
         self.rows = []
         self.row = None
         self.cell = None
+        self.links = {}
+        self.metadata = []
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
         if tag == "tr":
             self.row = []
+            self.links = {}
+            self.locked = False
         if tag == "td" and self.row is not None:
             self.cell = []
+        if self.cell is not None and tag == "a":
+            self.links[len(self.row)] = attributes.get("href", "")
+        if self.cell is not None and ({"lock", "secret"} & set(attributes.get("class", "").split())
+                                      or "비공개" in attributes.get("alt", "")):
+            self.locked = True
 
     def handle_data(self, data):
         if self.cell is not None:
@@ -183,6 +197,7 @@ class Table(HTMLParser):
             self.cell = None
         if tag == "tr" and self.row is not None:
             self.rows.append(self.row)
+            self.metadata.append((self.links, self.locked))
             self.row = None
             self.cell = None
 
@@ -201,6 +216,27 @@ def notice_rows(data):
     if not found:
         raise SourceError("response_format")
     return found
+
+
+def council_rows(data, url):
+    parser = Table()
+    content = data.decode("utf-8", "replace")
+    parser.feed(content)
+    recognized = False
+    records = []
+    for row, (links, locked) in zip(parser.rows, parser.metadata):
+        if len(row) < 4 or not re.fullmatch(r"\d{4}[-.]\d{2}[-.]\d{2}", row[3]):
+            continue
+        recognized = True
+        path = links.get(1, "")
+        if locked or not path.startswith("/svc/") or "비공개" in row[1]:
+            continue
+        stamp = parse_time(row[3].replace(".", "-"))
+        if stamp:
+            records.append((row[1], urljoin(url, path), stamp, "", None))
+    if not recognized and not re.search(r"등록된 게시물[이이가]|게시물이 없습니다|등록된 글이 없습니다", content):
+        raise SourceError("response_format")
+    return records
 
 
 def evaluate_title(title):
@@ -237,7 +273,7 @@ def normalize(row, feed, mode, context):
     if (not title or PRIVATE.search(title) or not earliest <= stamp.astimezone(KST).date() <= now.date()
             or stamp > now or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password):
         return None
-    if feed == "agency" and not REGION.search(title):
+    if feed in ("agency", "blog") and not REGION.search(title):
         return None
     if mode == "index" and source and title.endswith(" - " + source):
         title = title.removesuffix(" - " + source)
@@ -273,7 +309,10 @@ def collect(task, context):
             permission(url)
         data = get(url)
         if mode != "page":
-            rows = notice_rows(data) if mode == "board" else xml_rows(data)
+            if mode == "board":
+                rows = notice_rows(data) if key == "cityNotice" else council_rows(data, url)
+            else:
+                rows = xml_rows(data)
             records = [record for row in rows if (record := normalize(row, key, mode, context))]
         attempt.update(state="reachable" if mode == "page" else "checked" if records else "empty",
                        reason="collected" if records or mode == "page" else "no_eligible_results")
