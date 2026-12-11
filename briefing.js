@@ -145,7 +145,7 @@ function prepareRecord(record) {
   if (record.type === 'press' && !districts.size && !candidates.size &&
       !record.issues?.length && !/의정부|회룡역|제일시장/u.test(title)) return null;
   const keywords = record.keywords?.length ? record.keywords.map(name => topicAliases.get(name) || name)
-    : record.issues?.length ? [] : topicPatterns.filter(([, pattern]) => pattern.test(title)).map(([name]) => name);
+    : topicPatterns.filter(([, pattern]) => pattern.test(title)).map(([name]) => name);
   return { ...record, districts: [...districts], candidates: [...candidates], keywords };
 }
 
