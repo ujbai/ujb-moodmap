@@ -42,12 +42,36 @@ const number = new Intl.NumberFormat('ko-KR');
 const percent = new Intl.NumberFormat('ko-KR', { style: 'percent', maximumFractionDigits: 1 });
 const RECENT_PRIORITY_DAYS = 7;
 const personalNotice = /공시\s*송달|무연고[\s·]*(?:사망|시신|유골)|합격자\s*(?:명단|공고|발표)|체납자\s*(?:명단|공고)|위촉\s*대상자/u;
+const areaAliases = [
+  [/장암\s*(?:역|[0-9]+\s*구역)/u, ['jangam']],
+  [/고산\s*(?:지구|트레이더스|공공주택)|트레이더스\s*(?:의정부|고산)점/u, ['gosan']],
+  [/민락\s*2\s*지구/u, ['songsan3']],
+  [/민락(?:동|지구|천|\s*TG|·고산)|고산[·~～]민락/u, ['songsan2', 'songsan3']],
+  [/호원(?:동|권역)/u, ['howon1', 'howon2']],
+  [/신곡동/u, ['singok1', 'singok2']],
+];
+const topicPatterns = [
+  ['대중교통', /버스|정류장|경전철|지하철|철도|환승|배차|[0-9]+호선|정차역/u],
+  ['도로', /도로|교통\s*(?:대책|정체)|교차로|포트홀|우회/u],
+  ['주차', /주차|주정차/u],
+  ['도시 정비', /재개발|재건축|도시\s*재생|정비구역|정비계획/u],
+  ['안전', /CCTV|제설|안전|사고|화재|침수/u],
+  ['생활 편의', /청소|상수도|단수|공중화장실|편의시설|주민센터|행정서비스/u],
+  ['환경', /환경|쓰레기|미세먼지|악취|소음/u],
+  ['복지', /복지|돌봄|어르신|노인|경로당|취약계층/u],
+  ['교육', /학교|학생|교육|통학|도서관/u],
+  ['지역 상권', /상권|소상공인|전통시장/u],
+  ['문화', /축제|문화|공연|전시/u],
+  ['지역 공동체', /주민자치|통장\s*공개모집|자원봉사/u],
+];
+const topicAliases = new Map([['버스', '대중교통'], ['축제·문화', '문화']]);
 const byId = id => document.getElementById(id);
 const visitSelect = byId('visit-area');
 let data;
 let recent = [];
-let lastDataCheck;
+let snapshot;
 let checkingPublicData = false;
+let renderedRecommendations = '';
 let renderedVisit = '';
 
 function node(tag, text, className) {
@@ -91,15 +115,14 @@ const district = id => data.districts.find(item => item.id === id);
 const districtNames = ids => ids.map(id => district(id)?.name).filter(Boolean).join(' · ');
 const displayDate = value => value ? value.replaceAll('-', '.') : '—';
 
-function uniqueSources(items, sourceOf = item => item) {
+function uniqueSources(items) {
   const urls = new Set();
   const titles = new Set();
   return items.filter(record => {
-    const item = sourceOf(record);
-    if (!item?.url || !item?.title) return false;
+    const item = record.evidence;
     const title = item.title.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
-    const key = item.notice?.boardOnly ? record.id : item.url;
-    const titleKey = record.notice ? record.notice.number + ' ' + record.date : record.date + ' ' + title;
+    const key = record.notice?.boardOnly ? record.id : item.url;
+    const titleKey = record.notice ? record.notice.number.replace(/\s+/gu, '') + ' ' + record.date : record.date + ' ' + title;
     if (urls.has(key) || titles.has(titleKey)) return false;
     urls.add(key);
     titles.add(titleKey);
@@ -110,7 +133,21 @@ function uniqueSources(items, sourceOf = item => item) {
 const issueGuidance = id => ISSUE_GUIDANCE[id] || { areas: [] };
 const relatedAreas = item => item.districts?.length ? item.districts : item.candidates?.length
   ? item.candidates : [...new Set((item.issues || []).flatMap(id => issueGuidance(id).areas))];
-const evidenceFor = item => ({ ...item.evidence, notice: item.notice });
+
+function prepareRecord(record) {
+  const { title } = record.evidence;
+  const districts = new Set(record.districts || []);
+  for (const area of data.districts) if (title.includes(area.name)) districts.add(area.id);
+  const candidates = new Set(record.candidates || []);
+  for (const [pattern, ids] of areaAliases) {
+    if (pattern.test(title)) ids.forEach(id => candidates.add(id));
+  }
+  if (record.type === 'press' && !districts.size && !candidates.size &&
+      !record.issues?.length && !/의정부|회룡역|제일시장/u.test(title)) return null;
+  const keywords = record.keywords?.length ? record.keywords.map(name => topicAliases.get(name) || name)
+    : record.issues?.length ? [] : topicPatterns.filter(([, pattern]) => pattern.test(title)).map(([name]) => name);
+  return { ...record, districts: [...districts], candidates: [...candidates], keywords };
+}
 
 function priorityWeight(date, cutoff) {
   return date >= cutoff ? 2 : 1;
@@ -314,7 +351,10 @@ function renderVisit(cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayM
   const localEvidence = item => visitEvidence(item, item.districts?.includes(selected.id) ? ''
     : item.candidates?.includes(selected.id) ? '후보 동' : '관련 사업');
   const questionRecords = new Map();
+  const newestDirect = local.find(item => item.districts.includes(selected.id));
+  if (newestDirect) questionRecords.set(newestDirect.id, newestDirect);
   for (const topic of localTopics) {
+    if (questionRecords.size >= 3) break;
     const record = topic.records.find(item => item.districts?.includes(selected.id) && !questionRecords.has(item.id));
     if (record) questionRecords.set(record.id, record);
   }
@@ -351,6 +391,11 @@ function renderVisit(cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayM
     visitMetric('최근 30일 공개 자료', number.format(local.length) + '건'),
   );
   overview.append(title, metrics);
+  if (local.length) {
+    const latest = node('div', '', 'visit-latest');
+    latest.append(node('strong', '최신 공개 자료'), localEvidence(local[0]));
+    overview.append(latest);
+  }
 
   const layout = node('div', '', 'visit-layout');
   const sections = node('div', '', 'brief-visit-grid');
@@ -362,7 +407,9 @@ function renderVisit(cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayM
       const entry = node('div');
       const latest = records[0];
       const title = sourceLink(latest?.evidence || issue.links[0], issue.title);
-      entry.append(title, node('span', [issue.status, latest ? '최근 30일 ' + records.length + '건' : '등록 근거'].join(' · '),
+      const status = latest ? '최근 30일 ' + records.length + '건 · 최신 ' + displayDate(latest.date)
+        : '등록 근거 · ' + issue.status;
+      entry.append(title, node('span', status,
         'visit-evidence-meta'));
       if (guidance.ask) entry.append(node('p', guidance.ask, 'visit-project-question'));
       return entry;
@@ -377,30 +424,33 @@ function renderVisit(cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayM
   if (focusedLink) [...report.querySelectorAll('.visit-index a')].find(link => link.hash === focusedLink)?.focus({ preventScroll: true });
 }
 
-function renderViews() {
+function renderViews(now = Date.now()) {
   if (!data) return;
-  const cutoff = day(Date.now() - (RECENT_PRIORITY_DAYS - 1) * dayMs);
-  renderRecommendations(briefTopics(recent, cutoff), cutoff);
+  const cutoff = day(now - (RECENT_PRIORITY_DAYS - 1) * dayMs);
+  recent = mergeRecords([...data.records, ...(snapshot?.news || [])], now);
+  const signature = JSON.stringify([cutoff, recent]);
+  if (signature !== renderedRecommendations) {
+    renderRecommendations(briefTopics(recent, cutoff), cutoff);
+    renderedRecommendations = signature;
+  }
   renderVisit(cutoff);
 }
 
 const publicationTime = item => item ? Date.parse(item.publishedAt || item.date + 'T00:00:00+09:00') : 0;
 const newestFirst = (a, b) => publicationTime(b) - publicationTime(a);
 
-function inRecentWindow(item) {
-  const now = Date.now();
+function inRecentWindow(item, now) {
   return item.date >= day(now - 29 * dayMs) && item.date <= day(now) && publicationTime(item) <= now;
 }
 
-function mergeRecords(items) {
-  const eligible = items.filter(item => item.evidence?.title && inRecentWindow(item) &&
+function mergeRecords(items, now) {
+  const eligible = items.filter(item => item?.type !== 'voice' && item?.evidence?.url && item.evidence.title && inRecentWindow(item, now) &&
     !(item.notice && personalNotice.test(item.evidence.title)));
   const latest = [...new Map(eligible.map(item => [item.id, item])).values()];
-  return uniqueSources(latest.sort(newestFirst), evidenceFor);
+  return uniqueSources(latest.map(prepareRecord).filter(Boolean).sort(newestFirst));
 }
 
-function showPeriod() {
-  const now = Date.now();
+function showPeriod(now = Date.now()) {
   byId('brief-period').textContent = displayDate(day(now - 29 * dayMs)) + ' ~ ' + displayDate(day(now));
 }
 
@@ -408,24 +458,29 @@ async function updatePublicData() {
   if (checkingPublicData) return false;
   checkingPublicData = true;
   try {
-    const response = await fetch('https://raw.githubusercontent.com/ujbai/ujb-moodmap/civic-data/live.json', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const response = await fetch('https://raw.githubusercontent.com/ujbai/ujb-moodmap/civic-data/live.json', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error('Snapshot unavailable');
-    const snapshot = await response.json();
-    if (!snapshot.checkedAt || !Array.isArray(snapshot.news) ||
-        (lastDataCheck && snapshot.checkedAt < lastDataCheck)) throw new Error('Invalid snapshot');
-    lastDataCheck = snapshot.checkedAt;
-    recent = mergeRecords([...data.records, ...snapshot.news]);
-    paragraphValue('brief-data-status', '마지막 점검 ' + korea.format(new Date(lastDataCheck)) + ' KST');
-    showPeriod();
-    renderViews();
+    const fresh = await response.json();
+    const checkedAt = Date.parse(fresh.checkedAt);
+    if (!Number.isFinite(checkedAt) || !Array.isArray(fresh.news) ||
+        checkedAt < Date.parse(snapshot?.checkedAt)) throw new Error('Invalid snapshot');
+    snapshot = fresh;
+    const stale = Date.now() - checkedAt > ((snapshot.intervalMinutes || 60) + 15) * 60_000;
+    const changedAt = Date.parse(snapshot.dataChangedAt);
+    paragraphValue('brief-data-status', (stale ? '시간별 수집 지연 · ' : '') +
+      '마지막 점검 ' + korea.format(checkedAt) + ' KST' +
+      (Number.isFinite(changedAt) ? ' · 최근 자료 변경 ' + korea.format(changedAt) + ' KST' : ''));
     return true;
   } catch {
-    paragraphValue('brief-data-status', lastDataCheck
-      ? '연결 지연 · 직전 점검 ' + korea.format(new Date(lastDataCheck)) + ' KST'
-      : '공개 자료 첫 점검 대기 · 등록 근거 표시 중');
+    paragraphValue('brief-data-status', snapshot
+      ? '연결 지연 · 직전 점검 ' + korea.format(Date.parse(snapshot.checkedAt)) + ' KST'
+      : '수집 자료 연결 지연 · 등록 근거 표시 중');
     return false;
   } finally {
     checkingPublicData = false;
+    const now = Date.now();
+    showPeriod(now);
+    renderViews(now);
   }
 }
 
@@ -470,13 +525,15 @@ async function start() {
   });
   byId('print-visit').disabled = false;
   byId('print-visit').addEventListener('click', () => window.print());
-  recent = mergeRecords(data.records);
   renderViews();
   const initialSection = location.hash.slice(1);
   if (initialSection === 'visit' || Object.hasOwn(visitSections, initialSection)) {
     byId(initialSection)?.scrollIntoView();
   }
   if (!await updatePublicData()) setTimeout(updatePublicData, 12000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void updatePublicData();
+  });
   setInterval(updatePublicData, 60_000);
 }
 

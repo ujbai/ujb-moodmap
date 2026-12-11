@@ -88,6 +88,10 @@
 .visit-metric dd { margin: .15rem 0 0; }
 .visit-metric-value { font-size: 1.17rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .visit-metric-detail { display: block; font-size: .73rem; font-weight: 500; color: #dae8ff; }
+.visit-latest { flex-basis: 100%; font-size: .85rem; overflow-wrap: anywhere; }
+.visit-latest > strong { display: block; margin-bottom: .2rem; font-size: .78rem; }
+.visit-latest a { color: inherit; }
+.visit-overview .visit-evidence-meta { color: #dae8ff; }
 
 .visit-layout {
   display: grid;
@@ -219,6 +223,8 @@
   .visit-metric + .visit-metric { border-color: #c3cbd6; }
   .visit-metric-value { font-size: 10pt; }
   .visit-metric dt, .visit-metric-detail { font-size: 7pt; color: #405d7d; }
+  .visit-overview .visit-evidence-meta { color: #405d7d; }
+  .visit-latest { font-size: 8pt; }
   .visit-layout { display: block; padding: 3mm 0 0; }
   .brief-visit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5mm; }
   .visit-section { break-inside: avoid; padding: 2.5mm; border-color: #c3cbd6; border-radius: 2mm; outline: none; }
